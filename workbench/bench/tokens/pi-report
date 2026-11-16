@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Token and cost breakdown of pi sessions, for the tokens2 lesson.
+
+Usage: bench/tokens/pi-report ~/.pi/projects ~/.pi/agent/sessions
+
+Reads every *.jsonl below the given directories. Prints only aggregates:
+no prompts, no file contents. The pi percentages on the tokens2 slides
+come from one trainer's run of this script.
+"""
+import collections
+import glob
+import json
+import os
+import sys
+from datetime import datetime
+
+# A request counts as a cache miss when it writes more than this many tokens
+# and reads fewer than it writes: the prefix had to be rebuilt.
+MISS_MIN_WRITE = 30_000
+TTL_5M = 300
+
+
+def ts(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def gap_bucket(g):
+    for limit, name in [(900, "5-15m"), (1800, "15-30m"), (3600, "30-60m"), (28800, "1-8h")]:
+        if g < limit:
+            return name
+    return ">8h"
+
+
+cost = collections.Counter()      # $ by kind: input/output/cacheRead/cacheWrite/warm
+tokens = collections.Counter()    # tokens by kind
+models = collections.Counter()    # requests per model
+miss_n = collections.Counter()    # misses by cause
+miss_c = collections.Counter()    # $ by cause
+gap_n = collections.Counter()     # idle misses by pause length
+gap_c = collections.Counter()
+tool_chars = collections.Counter()
+tool_calls = collections.Counter()
+out_chars = collections.Counter() # assistant text / thinking / tool-call arguments
+sessions = []                     # (cost, requests, avg context, project)
+writes_1h = 0
+warm_n = 0
+# Counterfactual "1h TTL everywhere": every write costs 2/1.25 = 1.6x,
+# every idle miss after a pause under 1 h becomes a cache read instead.
+cf_extra = 0.0
+cf_saved = 0.0
+
+files = []
+for root in sys.argv[1:] or [os.path.expanduser("~/.pi")]:
+    files += glob.glob(os.path.join(os.path.expanduser(root), "**", "*.jsonl"), recursive=True)
+
+for f in files:
+    s_cost, s_req, s_read = 0.0, 0, 0
+    last, last_model, event = None, None, None
+    try:
+        lines = open(f, encoding="utf-8")
+    except OSError as e:
+        print("skip", f, e, file=sys.stderr)
+        continue
+    for line in lines:
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        t = j.get("type")
+        if t in ("context_edit", "compaction"):
+            event = "context fold/edit"
+        elif t == "model_change":
+            event = event or "model switch"
+        elif t == "thinking_level_change":
+            event = event or "thinking change"
+        if t == "usage":  # pi's out-of-band requests, e.g. cache warming
+            u = j.get("usage") or {}
+            c = (u.get("cost") or {}).get("total", 0)
+            cost["warm:" + j.get("kind", "?")] += c
+            s_cost += c
+            warm_n += 1
+            last = ts(j["timestamp"])
+            continue
+        if t != "message":
+            continue
+        m = j.get("message") or {}
+        role = m.get("role")
+        if role == "toolResult":
+            name = m.get("toolName", "?")
+            if name == "context_fold":
+                event = "context fold/edit"
+            tool_calls[name] += 1
+            tool_chars[name] += sum(len(b.get("text", "")) for b in m.get("content") or [] if isinstance(b, dict))
+            continue
+        if role != "assistant" or "usage" not in m:
+            continue
+        u = m["usage"]
+        uc = u.get("cost") or {}
+        now = ts(j["timestamp"])
+        models[m.get("model")] += 1
+        for k in ("input", "output", "cacheRead", "cacheWrite"):
+            cost[k] += uc.get(k, 0)
+            tokens[k] += u.get(k, 0)
+        writes_1h += u.get("cacheWrite1h", 0)
+        s_cost += uc.get("total", 0)
+        s_req += 1
+        s_read += u.get("cacheRead", 0)
+        cw, cr = u.get("cacheWrite", 0), u.get("cacheRead", 0)
+        cf_extra += uc.get("cacheWrite", 0) * 0.6
+        if cw > MISS_MIN_WRITE and cr < cw:
+            if last is None:
+                cause = "session start"
+            elif event:
+                cause = event
+            elif m.get("model") != last_model:
+                cause = "model switch"
+            elif (now - last).total_seconds() > TTL_5M:
+                cause = "idle >5m"
+                g = (now - last).total_seconds()
+                gap_n[gap_bucket(g)] += 1
+                gap_c[gap_bucket(g)] += uc.get("cacheWrite", 0)
+                if g < 3600:
+                    # A 1h hit would cost the read rate; Opus 5.5 reads at
+                    # 0.05/1.25 = 4% of the 5m write rate, older models at 8%.
+                    ratio = 0.04 if "5-5" in (m.get("model") or "") else 0.08
+                    cf_saved += uc.get("cacheWrite", 0) * (1 - ratio)
+            else:
+                cause = "other"
+            miss_n[cause] += 1
+            miss_c[cause] += uc.get("cacheWrite", 0)
+        for b in m.get("content") or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "text":
+                out_chars["text"] += len(b.get("text", ""))
+            elif b.get("type") == "thinking":
+                out_chars["thinking"] += len(b.get("thinking", ""))
+            elif b.get("type") == "toolCall":
+                out_chars["toolCall"] += len(json.dumps(b.get("arguments")))
+        last, last_model, event = now, m.get("model"), None
+    if s_req:
+        # ~/.pi/projects/home/me/x/.pi-agent/sessions/a.jsonl -> x
+        project = os.path.dirname(f).split("/.pi/")[-1].split("/.pi-agent/")[0]
+        project = project.removeprefix("projects").removeprefix(os.path.expanduser("~"))
+        sessions.append((s_cost, s_req, s_read / s_req, project))
+
+total = sum(cost.values())
+if not total:
+    sys.exit("no usage found")
+print(f"{len(sessions)} sessions, {sum(models.values())} requests, ${total:.0f}")
+print("models:", ", ".join(f"{k} {v}" for k, v in models.most_common()))
+print()
+print("COST BY KIND")
+T = sum(tokens.values())
+for k, v in cost.most_common():
+    tok = f"{100 * tokens[k] / T:5.1f}% of tokens" if k in tokens else f"{warm_n} requests"
+    print(f"  {k:18} ${v:8.2f} {100 * v / total:5.1f}% of cost   {tok}")
+print(f"  1h cache writes: {writes_1h / 1e6:.1f}M tokens")
+print()
+print(f"CACHE MISSES (write > {MISS_MIN_WRITE // 1000}k and write > read)")
+for k, v in miss_n.most_common():
+    print(f"  {k:18} {v:5}  ${miss_c[k]:8.2f} {100 * miss_c[k] / total:5.1f}% of cost")
+print("  idle misses by pause:", ", ".join(f"{k} {gap_n[k]} (${gap_c[k]:.0f})" for k in ["5-15m", "15-30m", "30-60m", "1-8h", ">8h"]))
+print(f"  1h TTL counterfactual: +${cf_extra:.0f} on writes, -${cf_saved:.0f} on misses")
+print()
+print("TOP SESSIONS")
+for c, n, avg, p in sorted(sessions, reverse=True)[:8]:
+    print(f"  ${c:7.0f} {100 * c / total:4.0f}%  {n:5} req  avg context {avg / 1e3:4.0f}k  {p}")
+by_size = collections.Counter()
+for c, n, _, _ in sessions:
+    by_size["<50 req" if n < 50 else "50-500 req" if n < 500 else ">=500 req"] += c
+print("  cost by session length:", ", ".join(f"{k} {100 * v / total:.0f}%" for k, v in by_size.items()))
+print()
+print("TOOL OUTPUT (approx. tokens = chars / 4)")
+S = sum(tool_chars.values()) or 1
+for k, v in tool_chars.most_common(10):
+    print(f"  {k:16} {tool_calls[k]:6} calls {v / 4e3:8.0f}k tok {100 * v / S:4.0f}%")
+print()
+print("ASSISTANT OUTPUT (approx. tokens = chars / 4; thinking may be summarized)")
+print(f"  output tokens billed: {tokens['output'] / 1e3:.0f}k")
+for k, v in out_chars.most_common():
+    print(f"  {k:16} {v / 4e3:8.0f}k tok")

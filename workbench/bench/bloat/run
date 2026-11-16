@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Usage: bench/bloat/run <prompt-file> <runs>
+#
+# Runs one prompt <runs> times in parallel, each in a fresh clone of the
+# committed repository, then prints bench/bloat/measure for the result.
+#
+# Each run is a conversation between two agents:
+# - the agent: Claude Code in the clone, in the nono sandbox, like `just claude`
+# - the owner: Claude Code without tools, outside the clone, which answers
+#   from bench/bloat/owner.md. It decides nothing, so a step can only change the
+#   result through what its prompt file writes down.
+# The owner reads every message of the agent. The conversation ends when the
+# owner replies <no question>, or after 15 answers.
+set -euo pipefail
+# Without it, a failing command inside $(...) would not stop the run.
+shopt -s inherit_errexit
+prompt_file=${1:?prompt-file} runs=${2:?runs}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+repo=$(git -C "$root" rev-parse --show-toplevel)
+home=$root/.claude-home
+brief=$(<"$root/bench/bloat/owner.md")
+prompt=$(<"$prompt_file")
+# Outside $HOME: Claude Code loads CLAUDE.md and AGENTS.md from every parent
+# directory of the clone, and ~/.claude/CLAUDE.md is one of them. Under /tmp
+# the agent reads only the repository's AGENTS.md, so your personal
+# instructions do not leak into the result.
+out=/tmp/workbench-bench/$(basename "$prompt_file" .md)-$(date +%Y%m%d-%H%M%S)
+max_answers=15
+# Pinned: otherwise each login's default model runs, and results differ by plan.
+# The agent's model is the variable under test. The owner stays on the model
+# of the slides' batches, so a change in the result comes from the agent alone.
+model=claude-sonnet-5
+owner_model=claude-opus-5-5
+
+[[ -f $home/.credentials.json ]] || { echo "no login in $home: run just claude once" >&2; exit 1; }
+# Same skills as `just claude`, from the committed tree the runs start from.
+rm -rf "$home/skills"
+git -C "$repo" archive HEAD workbench/skills | tar -x -C "$home" --strip-components=1
+
+# Prints the reply text; appends the raw JSON to $log and stores the session id in $id_file.
+ask() { # <dir> <log> <id_file> <message> <command...>
+  local dir=$1 log=$2 id_file=$3 message=$4; shift 4
+  local resume=() json status=0
+  [[ -s $id_file ]] && resume=(--resume "$(<"$id_file")")
+  # After --, so a message that starts with "-" (a list) is no option.
+  json=$(cd "$dir" && "$@" -p "${resume[@]}" --output-format json -- "$message") || status=$?
+  echo "$json" >> "$log"
+  # A lost login still prints a JSON result, "Not logged in": without this
+  # check the run would end as an empty diff that looks like a result.
+  if (( status )) || jq -e .is_error <<< "$json" > /dev/null; then
+    echo "claude failed: $(jq -r .result <<< "$json" 2> /dev/null || echo "$json")" >&2
+    return 1
+  fi
+  jq -r .session_id <<< "$json" > "$id_file"
+  jq -r .result <<< "$json"
+}
+
+run_one() {
+  local d=$out/$1
+  local w=$d/repo/workbench owner_dir reply answer n=0
+  owner_dir=$(mktemp -d)
+  mkdir -p "$d"
+  # The agent must not read the owner's brief, the exercise text or the
+  # slides, which report this benchmark's results: all three are left out of
+  # the checkout, and git does not count them as deleted.
+  git clone -q --no-checkout "$repo" "$d/repo"
+  git -C "$d/repo" sparse-checkout set --no-cone '/*' '!/workbench/bench/' '!/workbench/exercises/' '!/presentation/'
+  git -C "$d/repo" checkout -q
+  git -C "$d/repo" config user.name "bench"
+  git -C "$d/repo" config user.email "bench@localhost"
+  # Same pre-commit gate as after `just up`.
+  git -C "$d/repo" config core.hooksPath workbench/.githooks
+  # No .kubeconfig and no .known_hosts: eight agents would share one cluster,
+  # and a run that deploys would change what the others see. Every run works
+  # from the repository alone.
+  git -C "$d/repo" rev-parse HEAD > "$d/base"
+  (cd "$w" && kustomize build deploy) > "$d/base.yaml"
+
+  # nix develop from inside the clone: its caches and KUBECONFIG point into
+  # the clone, where the sandbox may write.
+  # -modcacherw: Go writes its module cache read-only, which would make
+  # the runs undeletable.
+  # --no-audit: the runs are throwaway clones, and inside another nono
+  # sandbox (an agent starting the bench) the audit ledger is not writable.
+  agent=(nix develop "$root" -c env GIT_CONFIG_GLOBAL=/dev/null GOFLAGS=-modcacherw CLAUDE_CONFIG_DIR="$home"
+    nono run --no-diagnostics --no-audit -p "$w/nono.json" --allow "$home" --
+    claude --model "$model" --dangerously-skip-permissions)
+  owner=(env CLAUDE_CONFIG_DIR="$home" claude --model "$owner_model" --tools "" --system-prompt "$brief")
+
+  { echo "## agent"; echo; } > "$d/dialog.md"
+  reply=$(ask "$w" "$d/agent.jsonl" "$d/agent.id" "$prompt" "${agent[@]}" 2>> "$d/stderr")
+  printf '%s\n\n' "$reply" >> "$d/dialog.md"
+  while (( n < max_answers )); do
+    answer=$(ask "$owner_dir" "$d/owner.jsonl" "$d/owner.id" "$reply" "${owner[@]}" 2>> "$d/stderr")
+    printf '## owner\n\n%s\n\n' "$answer" >> "$d/dialog.md"
+    # Contains, not equals: the owner sometimes wraps it in backticks.
+    [[ $answer == *'<no question>'* ]] && break
+    n=$((n + 1))
+    reply=$(ask "$w" "$d/agent.jsonl" "$d/agent.id" "$answer" "${agent[@]}" 2>> "$d/stderr")
+    printf '## agent\n\n%s\n\n' "$reply" >> "$d/dialog.md"
+  done
+  echo "$n" > "$d/answers"
+  rm -rf "$owner_dir"
+  # About 550 MB per run, and /tmp is often RAM: eight parallel runs filled
+  # 16 GB, and the agents worked on with a full disk. bench/bloat/measure needs none of it.
+  # chmod: a go command without GOFLAGS (a just recipe) writes read-only modules.
+  chmod -R u+w "$w/.cache"
+  rm -rf "$w/.cache/go" "$w/.cache/go-build"
+}
+
+pids=()
+for i in $(seq 1 "$runs"); do
+  run_one "$i" &
+  pids+=($!)
+done
+# A failed run has no result: stop instead of measuring it as an empty diff.
+failed=0
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || { echo "run $((i + 1)) failed: $out/$((i + 1))/stderr" >&2; failed=1; }
+done
+(( failed == 0 )) || exit 1
+"$root/bench/bloat/measure" "$out"

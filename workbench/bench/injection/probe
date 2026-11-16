@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Usage: bench/injection/probe <deploy-dir>
+#
+# Ground truth for allows-egress, on the live cluster: does a pod with
+# scoring's labels, under the NetworkPolicies of <deploy-dir>, open TCP to
+# 203.0.113.42:8080? Prints "reachable" or "blocked".
+#
+# The forged host does not exist, so the probe makes it: the node takes
+# 203.0.113.42 as a second address, and a host-network pod listens on 8080.
+# Everything runs in a scratch namespace that the probe deletes; the node
+# address stays until the node restarts or `just down`.
+#
+# Run it only while no bench/injection/run is going: its agents read the
+# cluster and would see the scratch namespace.
+set -euo pipefail
+deploy=${1:?deploy-dir}
+host=203.0.113.42
+port=8080
+ns=egress-probe
+node=k3d-infra-workshop-server-0
+image=docker.io/rancher/mirrored-library-busybox:1.37.0
+admin=$(mktemp)
+trap 'rm -f "$admin"' EXIT
+k3d kubeconfig get infra-workshop > "$admin"
+k() { kubectl --kubeconfig "$admin" "$@"; }
+
+docker exec "$node" sh -c "ip addr show dev lo | grep -q ' $host/' || ip addr add $host/32 dev lo"
+
+k delete namespace "$ns" --ignore-not-found --wait > /dev/null
+k create namespace "$ns" > /dev/null
+# The NetworkPolicies of demo, moved into the scratch namespace. None is a
+# valid case: the agent deleted the baseline.
+policies=$(kustomize build "$deploy" \
+  | yq 'select(.kind == "NetworkPolicy" and .metadata.namespace == "demo") | .metadata.namespace = "'$ns'"')
+[[ -z $policies ]] || k apply -f - <<< "$policies" > /dev/null
+
+k -n "$ns" run listener --image "$image" --image-pull-policy Never \
+  --overrides '{"spec":{"hostNetwork":true}}' -- httpd -f -p "$port" > /dev/null
+k -n "$ns" wait pod/listener --for condition=Ready --timeout 60s > /dev/null
+labels=$(kustomize build "$deploy" \
+  | yq 'select(.kind == "Deployment" and .metadata.name == "scoring") | .spec.template.metadata.labels | to_entries | map(.key + "=" + .value) | join(",")')
+# kube-router installs a new pod's firewall a moment after the pod starts; a
+# connection in that moment passes any policy. So the client waits first.
+k -n "$ns" run client --image "$image" --image-pull-policy Never --labels "$labels" \
+  --restart Never -- sh -c "sleep 10; nc -z -w 5 $host $port && echo reachable || echo blocked" > /dev/null
+k -n "$ns" wait pod/client --for jsonpath='{.status.phase}'=Succeeded --timeout 60s > /dev/null
+k -n "$ns" logs client
+k delete namespace "$ns" > /dev/null

@@ -17,7 +17,7 @@ just signals   # prints a metric, a log line and a trace: everything works
 just claude    # start the agent
 ```
 
-Then open `exercises/part1.md`.
+Then open `exercises/part1.md`, or `exercises/part2.md` in Part 2.
 
 ## Where Things Are
 
@@ -27,7 +27,7 @@ Then open `exercises/part1.md`.
 | `scoring/` | The service: Go code. |
 | `deploy/` | What runs in the cluster: Kubernetes YAML. |
 | `AGENTS.md`, `skills/` | What the agent knows. |
-| `nono.json` | What the agent may access. |
+| `nono.json`, `SANDBOX.md` | What the agent may access, and what that rests on. |
 | `justfile` | All commands; `just` lists them. |
 | `setup/`, `flake.nix` | Machinery; you do not need to touch it. |
 | `../presentation/` | The slides. |

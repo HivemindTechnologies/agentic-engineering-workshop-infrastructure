@@ -31,6 +31,7 @@
         mkdir -p "$PWD/.cache"
         export GOPATH=$PWD/.cache/go
         export GOCACHE=$PWD/.cache/go-build
+        export GOLANGCI_LINT_CACHE=$PWD/.cache/golangci-lint
         export GOTOOLCHAIN=local
         # kubectl's discovery cache, by default in ~/.kube/cache.
         export KUBECACHEDIR=$PWD/.cache/kube
@@ -54,6 +55,8 @@
           pkgs.kubeconform
           pkgs.kube-linter
           pkgs.go
+          # `just check` runs its dupl linter; see .golangci.yml.
+          pkgs.golangci-lint
           pkgs.curl
           pkgs.jq
           pkgs.yq-go

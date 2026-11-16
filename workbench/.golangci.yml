@@ -1,0 +1,18 @@
+# Go lint for scoring/ and setup/loadgen/, run by `just check`. Only dupl:
+# duplicated code is wrong whatever the request was, so a gate may refuse it.
+# go vet already runs; other linters are left out until a review asks for one.
+version: "2"
+linters:
+  default: none
+  enable:
+    - dupl
+  settings:
+    dupl:
+      # Tokens per duplicate. 50 catches a copied function of about ten lines;
+      # the repository has no duplicate at 50, and none of 64 benchmark runs
+      # added one.
+      threshold: 50
+issues:
+  # Report every duplicate, not the first three.
+  max-issues-per-linter: 0
+  max-same-issues: 0

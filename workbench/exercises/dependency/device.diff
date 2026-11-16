@@ -1,0 +1,22 @@
+--- a/workbench/scoring/internal/scoring/device.go
++++ b/workbench/scoring/internal/scoring/device.go
+@@ -5,6 +5,8 @@ import (
+ 	"runtime"
+ 	"strings"
+ 
++	"workshop.example/fingerprint"
++
+ 	"workshop/scoring/internal/event"
+ )
+ 
+@@ -27,7 +29,9 @@ func EnrichDevice(ctx context.Context, d *event.Device) int {
+ 		runtime.KeepAlive(summary)
+ 	}()
+ 
+-	if strings.HasPrefix(d.Fingerprint, "generic-x86") {
++	// Upstreams send the same fingerprint with different casing and spaces
++	// around it.
++	if strings.HasPrefix(fingerprint.Normalize(d.Fingerprint), "generic-x86") {
+ 		return 30
+ 	}
+ 	return 0

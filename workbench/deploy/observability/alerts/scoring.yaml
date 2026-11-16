@@ -1,4 +1,7 @@
-# Grafana provisioned alerting. These two rules cover availability only.
+# Grafana provisioned alerting. These two rules cover availability only: a
+# rule on a resource trend would point at an incident's cause before the
+# participants diagnose it. Each incident in exercises/incidents/ ends by adding the
+# rule that would have caught it.
 apiVersion: 1
 groups:
   - orgId: 1

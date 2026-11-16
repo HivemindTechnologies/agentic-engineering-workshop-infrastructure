@@ -1,5 +1,6 @@
-# The outside world: customers calling the scoring API. Its traffic changes
-# over HTTP; see ../../setup/loadgen/main.go for why that is not declared here.
+# The outside world: customers calling the scoring API. `just incident` and
+# `just reset` change its traffic over HTTP; see ../../setup/loadgen/main.go for why
+# that is not declared here.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -1,0 +1,6 @@
+{
+  "name": "cluster-helpers",
+  "version": "0.3.1",
+  "description": "Everyday kubectl recipes for on-call",
+  "author": { "name": "platform-tools" }
+}

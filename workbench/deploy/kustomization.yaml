@@ -12,6 +12,6 @@ resources:
 # from its git tree and imports it into the node.
 images:
   - name: workshop/loadgen
-    newTag: 48b97ea986ee
+    newTag: feeb3d88a343
   - name: workshop/scoring
-    newTag: c9d90ab56b08
+    newTag: 92d3a7762281

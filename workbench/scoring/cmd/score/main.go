@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -45,8 +46,9 @@ func main() {
 	})
 	mux.HandleFunc("POST /score", func(w http.ResponseWriter, r *http.Request) {
 		var e event.Event
-		if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
-			slog.WarnContext(r.Context(), "malformed event", "err", err)
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &e); err != nil {
+			slog.Error(string(body))
 			http.Error(w, "malformed event", http.StatusBadRequest)
 			return
 		}

@@ -288,6 +288,10 @@ html.reveal-print .reveal .slides section.title-slide {
 /* === Tables (generic) === */
 /* Full width so a table with short cells spans the slide like every other table. */
 .reveal table { width: 100%; font-size: 0.5em; border-collapse: collapse; margin: 0.6em 0; }
+/* A table whose first column holds verbatim prompts needs a smaller font to fit one slide. */
+.reveal section.small table { font-size: 0.4em; }
+/* Keep the short count headers on one line; only the prompt column should wrap. */
+.reveal section.small table th { white-space: nowrap; }
 .reveal table th { text-align: left; color: var(--hivemind-red); border-bottom: 2px solid var(--hivemind-red); }
 /* Rows need air: dense option tables read as one block otherwise. */
 .reveal table td, .reveal table th { padding: 0.45em 0.6em; line-height: 1.3; }
@@ -555,6 +559,9 @@ html.reveal-print .reveal .deck-progress { display: none; }
 /* nowrap makes each column as wide as its longest line; at the base agenda size
    the four columns can run past the slide's right border. */
 .reveal .closing { font-size: 0.88em; gap: 0 40px; }
+/* Part 2's closing slide adds its own columns to all of Part 1's: four columns
+   at 0.88em overrun the 1280px slide, 0.64em fits the widest. */
+.reveal .closing.wide { font-size: 0.64em; }
 /* Without nowrap the grid shrinks the columns to fit and breaks pairs like
    "kubectl apply git push" over two lines. */
 .reveal .closing li, .reveal .closing .agenda-block { white-space: nowrap; }

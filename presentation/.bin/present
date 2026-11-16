@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Assemble the decks (unless skipped) and serve one of them with live reload.
 #   present                  serve deck-infrastructure-part1.md (rebuild first)
+#   present infrastructure-part2   serve deck-infrastructure-part2.md
 #   PRESENT_REBUILD=no present   serve existing .build/ without reassembling
 set -euo pipefail
 cd "$(dirname "$0")/.."

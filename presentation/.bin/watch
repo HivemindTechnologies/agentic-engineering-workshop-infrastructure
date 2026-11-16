@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Serve one deck like `present`, and rebuild it whenever a source file changes.
 #   watch                  serve deck-infrastructure-part1.md
+#   watch infrastructure-part2   serve deck-infrastructure-part2.md
 # reveal-md --watch only sees the assembled .build/ file. entr re-runs
 # build-deck on edits to the spine or a lesson; the rewritten .build/ file
 # then triggers reveal-md's browser reload.

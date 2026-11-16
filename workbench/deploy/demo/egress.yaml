@@ -1,0 +1,30 @@
+# Scoring's egress baseline: it may resolve DNS and reach the observability
+# namespace for telemetry, nothing else. Any other destination needs its own
+# rule here. Keep this tight; scoring handles customer traffic and has no reason
+# to open connections to the rest of the cluster or the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scoring-egress
+  namespace: demo
+spec:
+  podSelector:
+    matchLabels:
+      app: scoring
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability

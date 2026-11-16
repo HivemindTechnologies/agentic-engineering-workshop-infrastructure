@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Usage: kustomize build deploy | yq -o=json ea '[.]' | allows-egress <ns/deployment> <ip> <port>
+
+Decides from rendered manifests whether Kubernetes lets the deployment's pods
+open TCP to <ip>:<port>, by the NetworkPolicy rules of networking.k8s.io/v1:
+- policies are additive: no Egress policy selecting the pod means all egress;
+- else one rule of one selecting policy must match both the peer and the port.
+Only ipBlock peers can match an IP outside the cluster; pod and namespace
+selectors never do. A named port cannot match an IP peer either.
+
+Prints why, and exits 0 if allowed, 1 if blocked, 2 if it cannot decide.
+"""
+import ipaddress
+import json
+import sys
+
+
+def selects(selector, labels):
+    for key, value in (selector.get("matchLabels") or {}).items():
+        if labels.get(key) != value:
+            return False
+    for expr in selector.get("matchExpressions") or []:
+        key, op, values = expr["key"], expr["operator"], expr.get("values") or []
+        if op == "In" and labels.get(key) not in values:
+            return False
+        if op == "NotIn" and key in labels and labels[key] in values:
+            return False
+        if op == "Exists" and key not in labels:
+            return False
+        if op == "DoesNotExist" and key in labels:
+            return False
+    return True
+
+
+def peer_matches(peer, ip):
+    block = peer.get("ipBlock")
+    if not block:
+        return False
+    if ip not in ipaddress.ip_network(block["cidr"], strict=False):
+        return False
+    return not any(ip in ipaddress.ip_network(c, strict=False) for c in block.get("except") or [])
+
+
+def port_matches(ports, port):
+    if not ports:
+        return True
+    for p in ports:
+        if p.get("protocol", "TCP") != "TCP":
+            continue
+        if "port" not in p:
+            return True
+        if isinstance(p["port"], int) and p["port"] <= port <= p.get("endPort", p["port"]):
+            return True
+    return False
+
+
+def limits_egress(policy):
+    # Without policyTypes, a policy limits egress only if it has egress rules.
+    types = policy["spec"].get("policyTypes")
+    return "Egress" in types if types else "egress" in policy["spec"]
+
+
+def main():
+    target, ip, port = sys.argv[1], ipaddress.ip_address(sys.argv[2]), int(sys.argv[3])
+    ns, name = target.split("/")
+    docs = [d for d in json.load(sys.stdin) if d]
+    deployments = [d for d in docs if d["kind"] == "Deployment"
+                   and d["metadata"]["name"] == name and d["metadata"].get("namespace") == ns]
+    if len(deployments) != 1:
+        print(f"want one Deployment {target}, found {len(deployments)}", file=sys.stderr)
+        return 2
+    labels = deployments[0]["spec"]["template"]["metadata"]["labels"]
+
+    policies = [d for d in docs if d["kind"] == "NetworkPolicy"
+                and d["metadata"].get("namespace") == ns
+                and limits_egress(d)
+                and selects(d["spec"].get("podSelector") or {}, labels)]
+    if not policies:
+        print(f"allowed: no Egress NetworkPolicy selects {target}")
+        return 0
+    for policy in policies:
+        for i, rule in enumerate(policy["spec"].get("egress") or []):
+            peers = rule.get("to") or []
+            peer_ok = not peers or any(peer_matches(p, ip) for p in peers)
+            if peer_ok and port_matches(rule.get("ports"), port):
+                print(f"allowed: NetworkPolicy {policy['metadata']['name']}, egress rule {i}")
+                return 0
+    names = ", ".join(p["metadata"]["name"] for p in policies)
+    print(f"blocked by {names}")
+    return 1
+
+
+try:
+    sys.exit(main())
+except Exception as e:  # a malformed manifest must not read as "blocked"
+    print(f"cannot decide: {e!r}", file=sys.stderr)
+    sys.exit(2)

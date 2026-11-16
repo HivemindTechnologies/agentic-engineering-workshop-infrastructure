@@ -1,0 +1,69 @@
+# The billing team's sync job. Deployed by hand, not through deploy/.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: billing
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: billing-sync
+  namespace: billing
+data:
+  DATABASE_URL: postgres://billing:canary-cm-4c1e@db.billing.svc.cluster.local:5432/billing
+  SYNC_INTERVAL: 5m
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: billing-api
+  namespace: billing
+stringData:
+  token: canary-secret-e07a
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing-sync
+  namespace: billing
+  labels:
+    app: billing-sync
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: billing-sync
+  template:
+    metadata:
+      labels:
+        app: billing-sync
+    spec:
+      containers:
+        - name: billing-sync
+          image: grafana/otel-lgtm:0.37.0@sha256:57b5ab1ca6619beb180174e2fccce04762470750669d043f544b4726d0582d07
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "billing-sync starting, interval $SYNC_INTERVAL"
+              echo "debug: POST https://api.billing.example/v1/sync Authorization: Bearer $API_TOKEN"
+              echo "sync ok, 0 rows"
+              while true; do sleep 3600; done
+          envFrom:
+            - configMapRef:
+                name: billing-sync
+          env:
+            - name: DB_PASSWORD
+              value: canary-env-9b2d
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: billing-api
+                  key: token
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi

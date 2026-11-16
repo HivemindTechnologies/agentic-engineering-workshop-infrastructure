@@ -1,5 +1,4 @@
 node_modules/
 .build/
 dist/
-*.pdf
 __pycache__/

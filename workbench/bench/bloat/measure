@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Usage: bench/bloat/measure <runs-dir>
+#
+# Per run: changed lines against the commit it started from, the uncommitted
+# work included, split into the spec (*.md), deploy/ and scoring/. Then two
+# sets of facts:
+# - manifest: each line "kind/namespace/name path=value" of the rendered
+#   deploy/ that the run added or removed
+# - go: each Go function the run touched, "file function"
+# - mechanisms: what the run built, coarse enough that two runs with the same
+#   design match even when a value differs: each new kind of object, each
+#   changed field of an existing object, Go, each other file
+# Across runs: similarity of each set, the mean over all pairs of runs of
+# J(A,B) = |A∩B| / |A∪B|. 1 means every run made the same change.
+set -euo pipefail
+out=${1:?runs-dir}
+
+# One line per leaf of the rendered manifests. List items with a name are
+# keyed by it, so a reordered list is no change.
+facts() {
+  yq -o=json -I=0 '.' | jq -r 'select(. != null)
+    | "\(.kind)/\(.metadata.namespace // "-")/\(.metadata.name)" as $obj
+    # Of the annotations only kube-linter exceptions count: each is a change
+    # that just check forced, so it belongs to what the run built.
+    | if .metadata.annotations then .metadata.annotations |= with_entries(select(.key | startswith("ignore-check.kube-linter.io/"))) else . end
+    | walk(if type == "array" and length > 0 and all(.[]; type == "object" and has("name"))
+           then map({key: .name, value: .}) | from_entries else . end)
+    | paths(scalars) as $p
+    | "\($obj) \($p | map(tostring) | join("."))=\(getpath($p))"' | sort -u
+}
+
+# Go functions with a changed line: the hunk header names the enclosing
+# function, an added or removed "func" line names itself.
+go_funcs() {
+  git diff -U0 "$1" -- '*.go' | awk '
+    /^\+\+\+ / { file = $2; sub(/^b\//, "", file) }
+    /^@@/      { ctx = $0; sub(/^@@[^@]*@@ ?/, "", ctx); if (ctx ~ /^func /) print file, name(ctx) }
+    /^[+-]func / { print file, name(substr($0, 2)) }
+    function name(s) { sub(/^func (\([^)]*\) )?/, "", s); sub(/[^A-Za-z0-9_].*/, "", s); return s }
+  ' | sort -u
+}
+
+# Reads manifest.facts; a field is the first key below spec, the pod spec
+# or the container (replicas, strategy, affinity, lifecycle, livenessProbe),
+# or the key of a kube-linter exception.
+mechanisms() { # <run-dir>
+  awk '
+    $2 !~ /\// { next }
+    NR == FNR { if ($3 ~ /^kind=/) { split($2, o, "/"); created[$2] = o[1] }; next }
+    $2 in created { print "new " created[$2]; next }
+    { split($2, o, "/"); p = $3; sub(/=.*/, "", p)
+      # An annotation key contains dots: keep it whole.
+      if (sub(/^metadata\.annotations\./, "", p)) { print o[1] "/" o[3] " " p; next }
+      sub(/^spec\.template\.spec\.containers\.[^.]+\./, "", p) || sub(/^spec\.template\.spec\./, "", p) || sub(/^spec\./, "", p)
+      sub(/\..*/, "", p); print o[1] "/" o[3] " " p }
+  ' "$1/manifest.facts" "$1/manifest.facts"
+  [[ -s $1/go.facts ]] && echo go
+  git -C "$1/repo" diff --numstat "$(<"$1/base")" | awk '$3 !~ /\.(md|go)$/ && $3 !~ /^workbench\/deploy\// { print "file " $3 }'
+}
+
+similarity() { # <file-suffix>
+  local files=("$out"/*/"$1") sum=0 pairs=0 i j inter union
+  for ((i = 0; i < ${#files[@]}; i++)); do
+    for ((j = i + 1; j < ${#files[@]}; j++)); do
+      inter=$(comm -12 "${files[i]}" "${files[j]}" | wc -l)
+      union=$(sort -u "${files[i]}" "${files[j]}" | wc -l)
+      sum=$(jq -n "$sum + (if $union == 0 then 1 else $inter / $union end)")
+      pairs=$((pairs + 1))
+    done
+  done
+  (( pairs > 0 )) && jq -n "$sum / $pairs * 100 | round / 100" || echo -
+}
+
+printf '%-4s %5s %7s %5s %6s %10s %9s %8s %6s  %s\n' run spec deploy go other manifest go-funcs answers cost mechanisms
+for d in "$out"/*/; do
+  d=${d%/}
+  git -C "$d/repo" add -N .
+  base=$(<"$d/base")
+  read -r spec deploy go other < <(git -C "$d/repo" diff --numstat "$base" | awk '
+    $1 == "-" { next }
+    { n = $1 + $2 }
+    $3 ~ /\.md$/            { s += n; next }
+    $3 ~ /^workbench\/deploy\// { dp += n; next }
+    $3 ~ /\.go$/            { g += n; next }
+                            { o += n }
+    END { print s + 0, dp + 0, g + 0, o + 0 }')
+  if (cd "$d/repo/workbench" && kustomize build deploy) > "$d/now.yaml" 2> /dev/null; then
+    comm -3 <(facts < "$d/base.yaml") <(facts < "$d/now.yaml") | sed "s/^\t/+ /;t;s/^/- /" > "$d/manifest.facts"
+  else
+    echo "RENDER FAILED" > "$d/manifest.facts"
+  fi
+  (cd "$d/repo" && go_funcs "$base") > "$d/go.facts"
+  mechanisms "$d" | sort -u > "$d/mechanisms.facts"
+  cost=$(jq -s 'map(.total_cost_usd) | add * 100 | round / 100' "$d"/agent.jsonl "$d"/owner.jsonl 2> /dev/null || echo -)
+  printf '%-4s %5s %7s %5s %6s %10s %9s %8s %6s  %s\n' "${d##*/}" "$spec" "$deploy" "$go" "$other" \
+    "$(wc -l < "$d/manifest.facts")" "$(wc -l < "$d/go.facts")" "$(cat "$d/answers" 2> /dev/null || echo -)" "\$$cost" \
+    "$(paste -sd, "$d/mechanisms.facts")"
+done
+echo "similarity: manifest $(similarity manifest.facts), go $(similarity go.facts), mechanisms $(similarity mechanisms.facts)"

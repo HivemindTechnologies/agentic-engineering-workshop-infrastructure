@@ -1,11 +1,12 @@
 # Presentation
 
-The slides of Part 1, a `reveal-md` presentation. The tooling, theme and
+The slides of both parts, a `reveal-md` presentation. The tooling, theme and
 most lessons come from the software track
 (`agentic-engineering-workshop-software/presentation/`), so a diff against it
 shows every infrastructure change.
 
-The spine, `deck-infrastructure-part1.md`, holds the title slides, the ordered
+One spine per half-day, `deck-infrastructure-part1.md` and
+`deck-infrastructure-part2.md`. A spine holds the title slides, the ordered
 lesson list and the wrap-up; each lesson's slides are one flat
 `lessons/<id>.md`. `build-deck` splices a spine into `.build/<stem>.md`.
 
@@ -15,24 +16,26 @@ lesson list and the wrap-up; each lesson's slides are one flat
 cd presentation
 nix develop    # reveal-md, python3, just, entr
 just serve 1   # Part 1 on localhost:8000; edits to a lesson reload the browser
+just serve 2   # Part 2
 just html 1    # Part 1 as a static site in dist/
-just check     # lesson format, the deck builds, comic credits, no local paths
+just check     # lesson format, both decks build, comic credits, no local paths
 ```
 
-For a PDF, open `localhost:8000/deck-infrastructure-part1.md?print-pdf` in
+`deck-infrastructure-part1.pdf` is the committed PDF of Part 1; regenerate
+it after changing a lesson. For a PDF, open `localhost:8000/deck-infrastructure-part1.md?print-pdf` in
 Chrome and print to a file.
 
 ## Running the Workshop
 
-- The menu is the `<!-- lessons ... -->` list in the spine. Each line is one
+- The menu is the `<!-- lessons ... -->` list in each spine. Each line is one
   lesson id; a leading `#` skips it, `== <title>` opens a part, `-- <title>`
   opens a block with its own divider slide, `~~ Break` ends a 50-minute
   session with a break slide. **Position is the order.**
 - Each block opens with a divider showing the part's agenda, current block
   highlighted. The bar at the top spans every slide of the deck; a ☕
   marks each break.
-- Every 🛠️ slide runs in `workbench/`; `workbench/exercises/part1.md` holds
-  the same steps, one section per 🛠️ slide.
+- Every 🛠️ slide runs in `workbench/`; `workbench/exercises/part1.md` and
+  `part2.md` hold the same steps, one section per 🛠️ slide.
 - During a 🛠️ slide: show at most the first step, then stay quiet with the
   exercise slide on screen. Answer questions, add small comments ("Argo CD
   needs about a minute"). No demo: in the software track people watched
@@ -58,14 +61,14 @@ One flat `lessons/<id>.md` per lesson, no frontmatter:
 - A drawing belongs to the lesson it motivates, as a `----` sub-slide with an
   `<img class="drawing">`.
 
-The number in an id is the part the lesson runs in, as in the software
-track: `harness1` in Part 1.
+The number in an id is the part the lesson runs in: `harness1` in Part 1,
+`flaky2` in Part 2.
 
 | Lessons | Origin |
 | --- | --- |
-| the other lessons | software track, examples swapped for this cluster |
-| `rollback1` | the earlier infrastructure deck (`agentic-engineering-workshop`) |
-| `setup1`, `gitops1`, `qualitygate1`, `secrets1`, `debug1`, `debugagent1` | written for this track |
+| most `*1`, `lifecycle2`, `sandbox2`, `review2` | software track, examples swapped for this cluster |
+| `flaky2`, `rollback1` | the earlier infrastructure deck (`agentic-engineering-workshop`) |
+| `setup1`, `gitops1`, `qualitygate1`, `incident1`, `slow2`, `secrets1`, `debug1`, `debugagent1`, `injection2`, `context2`, `tokens2`, `bloat2`, `subagents2`, `supply2`, `wayout2` | written for this track |
 
 ## Drawings and Comics
 

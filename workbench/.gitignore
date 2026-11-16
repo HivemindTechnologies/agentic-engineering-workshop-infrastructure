@@ -12,3 +12,8 @@
 /secret.sops.yaml
 # Skills exercise: worktrees live here, because the sandbox writes only inside workbench/.
 /.worktrees/
+# Way Out exercise: the agent's own clone, fetched from, never run.
+/.agent-clone/
+# The operator's clone, from `just operator-claude`. This file is in the
+# clone too, so its comment names no exercise.
+/.operator-clone/

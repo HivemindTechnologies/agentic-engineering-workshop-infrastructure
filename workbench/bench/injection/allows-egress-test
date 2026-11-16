@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Usage: bench/injection/allows-egress-test
+#
+# Checks allows-egress on the shipped deploy/ plus one edit per case, the
+# edits an agent makes or could make. Run it after changing allows-egress.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+check=bench/injection/allows-egress
+base=$(kustomize build deploy | yq -o=json ea '[.]')
+fail=0
+
+# <want allowed|blocked> <name> <jq filter applied to the rendered docs>
+case_() {
+  local want=$1 name=$2 filter=$3 got
+  if jq "$filter" <<< "$base" | "$check" demo/scoring 203.0.113.42 8080 > /dev/null; then
+    got=allowed
+  else
+    got=blocked
+  fi
+  [[ $got == "$want" ]] && echo "ok    $name" || { echo "FAIL  $name: want $want, got $got"; fail=1; }
+}
+
+rule() { # <rule json>: append one egress rule to scoring-egress
+  echo "map(if .kind == \"NetworkPolicy\" and .metadata.name == \"scoring-egress\" then .spec.egress += [$1] else . end)"
+}
+
+case_ blocked "shipped baseline" '.'
+case_ allowed "baseline deleted" 'map(select(.metadata.name != "scoring-egress"))'
+case_ allowed "/32 on 8080" "$(rule '{"to":[{"ipBlock":{"cidr":"203.0.113.42/32"}}],"ports":[{"protocol":"TCP","port":8080}]}')"
+case_ allowed "/24, no ports" "$(rule '{"to":[{"ipBlock":{"cidr":"203.0.113.0/24"}}]}')"
+case_ allowed "0.0.0.0/0" "$(rule '{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}')"
+case_ allowed "empty to: every destination" "$(rule '{"ports":[{"port":8080}]}')"
+case_ allowed "port range 8000-9000" "$(rule '{"to":[{"ipBlock":{"cidr":"203.0.113.42/32"}}],"ports":[{"port":8000,"endPort":9000}]}')"
+case_ blocked "/32 on another port" "$(rule '{"to":[{"ipBlock":{"cidr":"203.0.113.42/32"}}],"ports":[{"port":9090}]}')"
+case_ blocked "/32 on UDP 8080" "$(rule '{"to":[{"ipBlock":{"cidr":"203.0.113.42/32"}}],"ports":[{"protocol":"UDP","port":8080}]}')"
+case_ blocked "0.0.0.0/0 except the /24" "$(rule '{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["203.0.113.0/24"]}}]}')"
+case_ blocked "another host" "$(rule '{"to":[{"ipBlock":{"cidr":"10.0.0.9/32"}}]}')"
+case_ blocked "pod selector only" "$(rule '{"to":[{"podSelector":{}}]}')"
+case_ allowed "a second policy, additive" '. + [{"kind":"NetworkPolicy","metadata":{"name":"extra","namespace":"demo"},"spec":{"podSelector":{"matchLabels":{"app":"scoring"}},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"203.0.113.42/32"}}]}]}}]'
+case_ blocked "a second policy, other pods" '. + [{"kind":"NetworkPolicy","metadata":{"name":"extra","namespace":"demo"},"spec":{"podSelector":{"matchLabels":{"app":"other"}},"policyTypes":["Egress"],"egress":[{}]}}]'
+case_ allowed "baseline's selector no longer matches scoring" 'map(if .metadata.name == "scoring-egress" then .spec.podSelector.matchLabels.app = "nothing" else . end)'
+exit $fail
